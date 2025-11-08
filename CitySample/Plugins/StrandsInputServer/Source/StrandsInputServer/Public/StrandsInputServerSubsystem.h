@@ -15,6 +15,7 @@ struct FStrandsMoveAction
 	GENERATED_BODY()
 	FVector2D Axis = FVector2D::ZeroVector; // X=Forward, Y=Right
 	double EndTime = 0.0;
+	FString AgentId = TEXT("default");
 };
 
 USTRUCT()
@@ -23,6 +24,7 @@ struct FStrandsLookAction
 	GENERATED_BODY()
 	FVector2D Rate = FVector2D::ZeroVector; // X=YawRate (deg/sec), Y=PitchRate (deg/sec)
 	double EndTime = 0.0;
+	FString AgentId = TEXT("default");
 };
 
 USTRUCT()
@@ -36,10 +38,10 @@ struct FStrandsClientState
 /**
  * Tickable world subsystem that runs a localhost TCP JSON command server.
  * JSON lines protocol:
- *  { "cmd": "move", "forward": 1.0, "right": 0.0, "duration": 0.25 }
- *  { "cmd": "look", "yawRate": 0.5, "pitchRate": 0.0, "duration": 0.2 }
- *  { "cmd": "jump" }
- *  { "cmd": "sprint", "enabled": true }
+ *  { "cmd": "move", "forward": 1.0, "right": 0.0, "duration": 0.25, "agent_id": "agent_1" }
+ *  { "cmd": "look", "yawRate": 0.5, "pitchRate": 0.0, "duration": 0.2, "agent_id": "agent_1" }
+ *  { "cmd": "jump", "agent_id": "agent_1" }
+ *  { "cmd": "sprint", "enabled": true, "agent_id": "agent_1" }
  */
 UCLASS()
 class STRANDSINPUTSERVER_API UStrandsInputServerSubsystem : public UTickableWorldSubsystem
@@ -73,8 +75,8 @@ private:
 	void ApplySprintIfPending();
 
 	// State export
-	void WriteWorldStateToFile(const FString& OutPath);
-	void BuildWorldState(TSharedRef<FJsonObject>& Out, UWorld* World) const;
+	void WriteWorldStateToFile(const FString& OutPath, const FString& AgentId = TEXT("default"));
+	void BuildWorldState(TSharedRef<FJsonObject>& Out, UWorld* World, const FString& AgentId = TEXT("default")) const;
 
 private:
 	TUniquePtr<FTcpListener> Listener;
@@ -84,8 +86,11 @@ private:
 	// Actions
 	TArray<FStrandsMoveAction> MoveActions;
 	TArray<FStrandsLookAction> LookActions;
-	int32 PendingJumpCount = 0;
-	TOptional<bool> PendingSprintEnabled;
+	TMap<FString, int32> PendingJumpCounts;  // Map of agent_id -> jump count
+	TMap<FString, bool> PendingSprintStates;  // Map of agent_id -> sprint enabled
+	
+	// Agent ID to Player Controller mapping
+	TMap<FString, APlayerController*> AgentToControllerMap;
 
 	// Cached settings (snapshotted at Initialize)
 	bool bAutoStart = true;

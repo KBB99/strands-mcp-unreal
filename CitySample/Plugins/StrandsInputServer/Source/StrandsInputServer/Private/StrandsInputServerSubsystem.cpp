@@ -291,7 +291,14 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 	}
 
 	const FString Cmd = Obj->GetStringField(TEXT("cmd"));
-	UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Received cmd '%s'"), *Cmd);
+	
+	// Extract agent_id from command (default to "default" if not specified)
+	FString AgentId = TEXT("default");
+	if (Obj->HasTypedField<EJson::String>(TEXT("agent_id")))
+	{
+		AgentId = Obj->GetStringField(TEXT("agent_id"));
+	}
+	UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Received cmd '%s' for agent '%s'"), *Cmd, *AgentId);
 
 	const double Now = FPlatformTime::Seconds();
 
@@ -308,6 +315,7 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 		FStrandsMoveAction Action;
 		Action.Axis = FVector2D((float)Forward, (float)Right);
 		Action.EndTime = Now + FMath::Max(0.0, Duration);
+		Action.AgentId = AgentId;
 		MoveActions.Add(MoveTemp(Action));
 	}
 	else if (Cmd.Equals(TEXT("look"), ESearchCase::IgnoreCase))
@@ -323,11 +331,16 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 		FStrandsLookAction Action;
 		Action.Rate = FVector2D((float)YawRate, (float)PitchRate); // degrees/sec
 		Action.EndTime = Now + FMath::Max(0.0, Duration);
+		Action.AgentId = AgentId;
 		LookActions.Add(MoveTemp(Action));
 	}
 	else if (Cmd.Equals(TEXT("jump"), ESearchCase::IgnoreCase))
 	{
-		PendingJumpCount += 1;
+		if (!PendingJumpCounts.Contains(AgentId))
+		{
+			PendingJumpCounts.Add(AgentId, 0);
+		}
+		PendingJumpCounts[AgentId] += 1;
 	}
 	else if (Cmd.Equals(TEXT("sprint"), ESearchCase::IgnoreCase))
 	{
@@ -336,7 +349,7 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 		{
 			if (Obj->TryGetBoolField(TEXT("enabled"), bEnabled))
 			{
-				PendingSprintEnabled = bEnabled;
+				PendingSprintStates.Add(AgentId, bEnabled);
 			}
 		}
 	}
@@ -353,8 +366,11 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 			bShowUI = Obj->GetBoolField(TEXT("showUI"));
 		}
 
+		// Note: Screenshots are global (not per-agent) in current implementation
+		// Could be enhanced to capture viewport of specific player controller
 		FScreenshotRequest::RequestScreenshot(OutPath, bShowUI, /*bAddFilenameSuffix*/ false);
-		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Requested screenshot -> %s (showUI=%s)"), *OutPath, bShowUI ? TEXT("true") : TEXT("false"));
+		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Agent '%s' requested screenshot -> %s (showUI=%s)"), 
+			*AgentId, *OutPath, bShowUI ? TEXT("true") : TEXT("false"));
 	}
 	else if (Cmd.Equals(TEXT("state"), ESearchCase::IgnoreCase))
 	{
@@ -363,8 +379,8 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 		{
 			OutPath = Obj->GetStringField(TEXT("path"));
 		}
-		WriteWorldStateToFile(OutPath);
-		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Wrote state -> %s"), *OutPath);
+		WriteWorldStateToFile(OutPath, AgentId);
+		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Agent '%s' wrote state -> %s"), *AgentId, *OutPath);
 	}
 	else
 	{
@@ -372,29 +388,87 @@ void UStrandsInputServerSubsystem::ProcessLine(const FString& Line)
 	}
 }
 
-static ACharacter* Strands_GetControlledCharacter(UWorld* World)
+static ACharacter* Strands_GetControlledCharacter(UWorld* World, const FString& AgentId = TEXT("default"))
 {
 	if (!World) return nullptr;
-	APlayerController* PC = World->GetFirstPlayerController();
-	if (!PC) return nullptr;
-	APawn* Pawn = PC->GetPawn();
-	return Pawn ? Cast<ACharacter>(Pawn) : nullptr;
+	
+	// For now, use first player controller for "default" agent
+	// In future, could map agent IDs to specific player indices
+	if (AgentId == TEXT("default") || AgentId.IsEmpty())
+	{
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (!PC) return nullptr;
+		APawn* Pawn = PC->GetPawn();
+		return Pawn ? Cast<ACharacter>(Pawn) : nullptr;
+	}
+	
+	// Try to find player controller by index (e.g., "agent_1" -> PlayerController[1])
+	int32 PlayerIndex = 0;
+	if (AgentId.StartsWith(TEXT("agent_")))
+	{
+		FString IndexStr = AgentId.RightChop(6); // Remove "agent_" prefix
+		PlayerIndex = FCString::Atoi(*IndexStr);
+	}
+	
+	int32 CurrentIndex = 0;
+	for (FConstPlayerControllerIterator Iterator = World->GetPlayerControllerIterator(); Iterator; ++Iterator)
+	{
+		if (CurrentIndex == PlayerIndex)
+		{
+			APlayerController* PC = Iterator->Get();
+			if (PC && PC->GetPawn())
+			{
+				return Cast<ACharacter>(PC->GetPawn());
+			}
+		}
+		CurrentIndex++;
+	}
+	
+	return nullptr;
 }
 
-static APawn* Strands_GetControlledPawn(UWorld* World)
+static APawn* Strands_GetControlledPawn(UWorld* World, const FString& AgentId = TEXT("default"))
 {
 	if (!World) return nullptr;
-	APlayerController* PC = World->GetFirstPlayerController();
-	if (!PC) return nullptr;
-	return PC->GetPawn();
+	
+	if (AgentId == TEXT("default") || AgentId.IsEmpty())
+	{
+		APlayerController* PC = World->GetFirstPlayerController();
+		if (!PC) return nullptr;
+		return PC->GetPawn();
+	}
+	
+	// Try to find player controller by index
+	int32 PlayerIndex = 0;
+	if (AgentId.StartsWith(TEXT("agent_")))
+	{
+		FString IndexStr = AgentId.RightChop(6);
+		PlayerIndex = FCString::Atoi(*IndexStr);
+	}
+	
+	int32 CurrentIndex = 0;
+	for (FConstPlayerControllerIterator Iterator = World->GetPlayerControllerIterator(); Iterator; ++Iterator)
+	{
+		if (CurrentIndex == PlayerIndex)
+		{
+			APlayerController* PC = Iterator->Get();
+			if (PC) return PC->GetPawn();
+		}
+		CurrentIndex++;
+	}
+	
+	return nullptr;
 }
 
 void UStrandsInputServerSubsystem::ApplyScheduledActions(float DeltaSeconds)
 {
 	const double Now = FPlatformTime::Seconds();
 
-	// Sum active move actions, remove expired
-	FVector2D MoveAxis(0.f, 0.f);
+	// Group actions by agent ID
+	TMap<FString, FVector2D> AgentMoveAxes;
+	TMap<FString, FVector2D> AgentLookRates;
+
+	// Process move actions, remove expired
 	for (int32 i = MoveActions.Num() - 1; i >= 0; --i)
 	{
 		if (MoveActions[i].EndTime <= Now)
@@ -402,13 +476,16 @@ void UStrandsInputServerSubsystem::ApplyScheduledActions(float DeltaSeconds)
 			MoveActions.RemoveAtSwap(i);
 			continue;
 		}
-		MoveAxis += MoveActions[i].Axis;
+		
+		FString AgentId = MoveActions[i].AgentId;
+		if (!AgentMoveAxes.Contains(AgentId))
+		{
+			AgentMoveAxes.Add(AgentId, FVector2D(0.f, 0.f));
+		}
+		AgentMoveAxes[AgentId] += MoveActions[i].Axis;
 	}
-	MoveAxis.X = FMath::Clamp(MoveAxis.X, -1.f, 1.f);
-	MoveAxis.Y = FMath::Clamp(MoveAxis.Y, -1.f, 1.f);
 
-	// Sum active look actions, remove expired (rates are deg/sec)
-	FVector2D LookRate(0.f, 0.f);
+	// Process look actions, remove expired
 	for (int32 i = LookActions.Num() - 1; i >= 0; --i)
 	{
 		if (LookActions[i].EndTime <= Now)
@@ -416,79 +493,128 @@ void UStrandsInputServerSubsystem::ApplyScheduledActions(float DeltaSeconds)
 			LookActions.RemoveAtSwap(i);
 			continue;
 		}
-		LookRate += LookActions[i].Rate;
-	}
-
-	// Apply to current controlled pawn/character
-	UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Axes Move=(%0.2f,%0.2f) LookRate=(%0.2f,%0.2f) PendingJump=%d"), MoveAxis.X, MoveAxis.Y, LookRate.X, LookRate.Y, PendingJumpCount);
-	ACharacter* Character = Strands_GetControlledCharacter(GetWorld());
-	APawn* Pawn = Character ? (APawn*)Character : Strands_GetControlledPawn(GetWorld());
-	if (!Character)
-	{
-		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: No ACharacter possessed."));
-	}
-	if (!Pawn)
-	{
-		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: No Pawn/Controller."));
-	}
-
-	if (Character)
-	{
-		if (!MoveAxis.IsNearlyZero())
+		
+		FString AgentId = LookActions[i].AgentId;
+		if (!AgentLookRates.Contains(AgentId))
 		{
-			Character->AddMovementInput(Character->GetActorForwardVector(), MoveAxis.X);
-			Character->AddMovementInput(Character->GetActorRightVector(), MoveAxis.Y);
+			AgentLookRates.Add(AgentId, FVector2D(0.f, 0.f));
+		}
+		AgentLookRates[AgentId] += LookActions[i].Rate;
+	}
+
+	// Collect all unique agent IDs
+	TSet<FString> AllAgentIds;
+	for (auto& Pair : AgentMoveAxes) AllAgentIds.Add(Pair.Key);
+	for (auto& Pair : AgentLookRates) AllAgentIds.Add(Pair.Key);
+	for (auto& Pair : PendingJumpCounts) AllAgentIds.Add(Pair.Key);
+
+	// Apply actions for each agent
+	for (const FString& AgentId : AllAgentIds)
+	{
+		FVector2D MoveAxis = AgentMoveAxes.Contains(AgentId) ? AgentMoveAxes[AgentId] : FVector2D(0.f, 0.f);
+		FVector2D LookRate = AgentLookRates.Contains(AgentId) ? AgentLookRates[AgentId] : FVector2D(0.f, 0.f);
+		int32 JumpCount = PendingJumpCounts.Contains(AgentId) ? PendingJumpCounts[AgentId] : 0;
+		
+		MoveAxis.X = FMath::Clamp(MoveAxis.X, -1.f, 1.f);
+		MoveAxis.Y = FMath::Clamp(MoveAxis.Y, -1.f, 1.f);
+
+		UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Agent '%s' - Move=(%0.2f,%0.2f) Look=(%0.2f,%0.2f) Jump=%d"), 
+			*AgentId, MoveAxis.X, MoveAxis.Y, LookRate.X, LookRate.Y, JumpCount);
+
+		ACharacter* Character = Strands_GetControlledCharacter(GetWorld(), AgentId);
+		APawn* Pawn = Character ? (APawn*)Character : Strands_GetControlledPawn(GetWorld(), AgentId);
+		
+		if (!Character && !Pawn)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("StrandsInputServer: No pawn found for agent '%s'"), *AgentId);
+			continue;
 		}
 
-		if (PendingJumpCount > 0)
+		if (Character)
 		{
-			UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Jumping %d time(s)"), PendingJumpCount);
-			for (int32 i = 0; i < PendingJumpCount; ++i)
+			if (!MoveAxis.IsNearlyZero())
 			{
-				Character->Jump();
+				Character->AddMovementInput(Character->GetActorForwardVector(), MoveAxis.X);
+				Character->AddMovementInput(Character->GetActorRightVector(), MoveAxis.Y);
 			}
-			PendingJumpCount = 0;
+
+			if (JumpCount > 0)
+			{
+				UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Agent '%s' jumping %d time(s)"), *AgentId, JumpCount);
+				for (int32 i = 0; i < JumpCount; ++i)
+				{
+					Character->Jump();
+				}
+				PendingJumpCounts[AgentId] = 0;
+			}
+		}
+
+		if (Pawn)
+		{
+			if (!LookRate.IsNearlyZero())
+			{
+				// Convert deg/sec to per-tick input
+				const float YawDelta = LookRate.X * DeltaSeconds;
+				const float PitchDelta = LookRate.Y * DeltaSeconds;
+				Pawn->AddControllerYawInput(YawDelta);
+				Pawn->AddControllerPitchInput(PitchDelta);
+			}
 		}
 	}
-
-	if (Pawn)
+	
+	// Clear processed jump counts
+	for (auto& Pair : PendingJumpCounts)
 	{
-		if (!LookRate.IsNearlyZero())
+		if (Pair.Value == 0)
 		{
-			// Convert deg/sec to per-tick input
-			const float YawDelta = LookRate.X * DeltaSeconds;
-			const float PitchDelta = LookRate.Y * DeltaSeconds;
-			Pawn->AddControllerYawInput(YawDelta);
-			Pawn->AddControllerPitchInput(PitchDelta);
+			PendingJumpCounts.Remove(Pair.Key);
 		}
 	}
 }
 
 void UStrandsInputServerSubsystem::ApplySprintIfPending()
 {
-	if (!PendingSprintEnabled.IsSet())
+	if (PendingSprintStates.Num() == 0)
 	{
 		return;
 	}
 
-	ACharacter* Character = Strands_GetControlledCharacter(GetWorld());
-	if (Character)
+	// Apply sprint states for each agent
+	TArray<FString> ProcessedAgents;
+	for (auto& Pair : PendingSprintStates)
 	{
-		if (UCharacterMovementComponent* MoveComp = Character->GetCharacterMovement())
+		const FString& AgentId = Pair.Key;
+		bool bSprintEnabled = Pair.Value;
+		
+		ACharacter* Character = Strands_GetControlledCharacter(GetWorld(), AgentId);
+		if (Character)
 		{
-			MoveComp->MaxWalkSpeed = PendingSprintEnabled.GetValue() ? SprintWalkSpeed : NormalWalkSpeed;
+			if (UCharacterMovementComponent* MoveComp = Character->GetCharacterMovement())
+			{
+				MoveComp->MaxWalkSpeed = bSprintEnabled ? SprintWalkSpeed : NormalWalkSpeed;
+				UE_LOG(LogTemp, Log, TEXT("StrandsInputServer: Agent '%s' sprint %s"), 
+					*AgentId, bSprintEnabled ? TEXT("enabled") : TEXT("disabled"));
+			}
 		}
+		ProcessedAgents.Add(AgentId);
 	}
-
-	PendingSprintEnabled.Reset();
+	
+	// Clear processed sprint states
+	for (const FString& AgentId : ProcessedAgents)
+	{
+		PendingSprintStates.Remove(AgentId);
+	}
 }
 
-void UStrandsInputServerSubsystem::BuildWorldState(TSharedRef<FJsonObject>& Out, UWorld* World) const
+void UStrandsInputServerSubsystem::BuildWorldState(TSharedRef<FJsonObject>& Out, UWorld* World, const FString& AgentId) const
 {
 	if (!World) { return; }
 
-	ACharacter* Character = Strands_GetControlledCharacter(World);
-	APawn* Pawn = Character ? static_cast<APawn*>(Character) : Strands_GetControlledPawn(World);
+	ACharacter* Character = Strands_GetControlledCharacter(World, AgentId);
+	APawn* Pawn = Character ? static_cast<APawn*>(Character) : Strands_GetControlledPawn(World, AgentId);
+	
+	// Include agent ID in state
+	Out->SetStringField(TEXT("agent_id"), AgentId);
 
 	const double Now = FPlatformTime::Seconds();
 	Out->SetNumberField(TEXT("ts"), Now);
@@ -629,11 +755,11 @@ void UStrandsInputServerSubsystem::BuildWorldState(TSharedRef<FJsonObject>& Out,
 	Out->SetObjectField(TEXT("blocked"), BlockedObj);
 }
 
-void UStrandsInputServerSubsystem::WriteWorldStateToFile(const FString& OutPath)
+void UStrandsInputServerSubsystem::WriteWorldStateToFile(const FString& OutPath, const FString& AgentId)
 {
 	UWorld* World = GetWorld();
 	TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-	BuildWorldState(Root, World);
+	BuildWorldState(Root, World, AgentId);
 
 	const FString Dir = FPaths::GetPath(OutPath);
 	if (!Dir.IsEmpty())

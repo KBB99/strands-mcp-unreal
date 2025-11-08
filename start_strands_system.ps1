@@ -9,22 +9,47 @@ Write-Host ""
 # Change to the project directory
 Set-Location "C:\Users\Administrator\Documents\Unreal Projects"
 
+# Ensure logs directory exists
+$logsDir = Join-Path (Get-Location) 'Saved\Logs'
+New-Item -ItemType Directory -Path $logsDir -Force | Out-Null
+
 Write-Host "[1/3] Starting MCP Server on port 8000..." -ForegroundColor Yellow
-$mcpProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" -ArgumentList "CitySample\Tools\StrandsMCP\server.py", "--port", "8000" -WorkingDirectory "CitySample\Tools\StrandsMCP" -PassThru -WindowStyle Minimized
-Write-Host "    MCP Server started (PID: $($mcpProcess.Id))" -ForegroundColor Green
+$mcpLog = Join-Path $logsDir 'mcp_server.log'
+$mcpErr = Join-Path $logsDir 'mcp_server.err.log'
+$mcpProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" `
+    -ArgumentList @("-u", "server.py") `
+    -WorkingDirectory "CitySample\Tools\StrandsMCP" `
+    -PassThru `
+    -RedirectStandardOutput $mcpLog `
+    -RedirectStandardError $mcpErr
+Write-Host "    MCP Server started (PID: $($mcpProcess.Id)) (logs: $mcpLog)" -ForegroundColor Green
 
 # Wait for MCP to initialize
 Start-Sleep -Seconds 5
 
 Write-Host ""
 Write-Host "[2/3] Starting Shared Agent Server on port 8002..." -ForegroundColor Yellow
-$httpProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" -ArgumentList "CitySample\Tools\StrandsMCP\shared_agent_server.py", "--port", "8002" -WorkingDirectory "CitySample\Tools\StrandsMCP" -PassThru -WindowStyle Minimized
-Write-Host "    HTTP Agent Server started (PID: $($httpProcess.Id))" -ForegroundColor Green
+$httpLog = Join-Path $logsDir 'shared_agent_http.log'
+$httpErr = Join-Path $logsDir 'shared_agent_http.err.log'
+$httpProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" `
+    -ArgumentList @("-u", "shared_agent_server.py", "--port", "8002") `
+    -WorkingDirectory "CitySample\Tools\StrandsMCP" `
+    -PassThru `
+    -RedirectStandardOutput $httpLog `
+    -RedirectStandardError $httpErr
+Write-Host "    HTTP Agent Server started (PID: $($httpProcess.Id)) (logs: $httpLog)" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "[3/3] Starting HTTPS Shared Agent Server on port 8443..." -ForegroundColor Yellow
-$httpsProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" -ArgumentList "CitySample\Tools\StrandsMCP\shared_agent_server.py", "--port", "8443", "--ssl" -WorkingDirectory "CitySample\Tools\StrandsMCP" -PassThru -WindowStyle Minimized
-Write-Host "    HTTPS Agent Server started (PID: $($httpsProcess.Id))" -ForegroundColor Green
+$httpsLog = Join-Path $logsDir 'shared_agent_https.log'
+$httpsErr = Join-Path $logsDir 'shared_agent_https.err.log'
+$httpsProcess = Start-Process -FilePath "MyProject\Intermediate\PipInstall\Scripts\python.exe" `
+    -ArgumentList @("-u", "shared_agent_server.py", "--port", "8443", "--ssl") `
+    -WorkingDirectory "CitySample\Tools\StrandsMCP" `
+    -PassThru `
+    -RedirectStandardOutput $httpsLog `
+    -RedirectStandardError $httpsErr
+Write-Host "    HTTPS Agent Server started (PID: $($httpsProcess.Id)) (logs: $httpsLog)" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "========================================"
@@ -56,28 +81,19 @@ Write-Host ""
 Write-Host "Checking services..." -ForegroundColor Yellow
 Start-Sleep -Seconds 10
 
-try {
-    Invoke-WebRequest -Uri "http://localhost:8000/" -UseBasicParsing -TimeoutSec 5 | Out-Null
-    Write-Host "✓ MCP Server is responding" -ForegroundColor Green
-} catch {
-    Write-Host "⚠ MCP Server may still be starting..." -ForegroundColor Yellow
-}
-
-try {
-    Invoke-WebRequest -Uri "http://localhost:8002/" -UseBasicParsing -TimeoutSec 5 | Out-Null
-    Write-Host "✓ HTTP Agent Server is responding" -ForegroundColor Green
-} catch {
-    Write-Host "⚠ HTTP Agent Server may still be starting..." -ForegroundColor Yellow
-}
-
-try {
-    Invoke-WebRequest -Uri "https://localhost:8443/" -UseBasicParsing -TimeoutSec 5 -SkipCertificateCheck | Out-Null
-    Write-Host "✓ HTTPS Agent Server is responding" -ForegroundColor Green
-} catch {
-    Write-Host "⚠ HTTPS Agent Server may still be starting..." -ForegroundColor Yellow
+$checks = @(
+    @{ Name = "MCP Server"; Port = 8000 },
+    @{ Name = "HTTP Agent Server"; Port = 8002 },
+    @{ Name = "HTTPS Agent Server"; Port = 8443 }
+)
+foreach ($svc in $checks) {
+    $ok = Test-NetConnection -ComputerName '127.0.0.1' -Port $svc.Port -InformationLevel Quiet
+    if ($ok) {
+        Write-Host ("OK: " + $svc.Name + " is listening on port " + $svc.Port) -ForegroundColor Green
+    } else {
+        Write-Host ("WARN: " + $svc.Name + " may still be starting (port " + $svc.Port + " not listening yet)") -ForegroundColor Yellow
+    }
 }
 
 Write-Host ""
 Write-Host "All services have been started!" -ForegroundColor Green
-Write-Host "Press any key to continue..."
-$null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")

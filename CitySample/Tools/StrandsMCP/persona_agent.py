@@ -56,11 +56,13 @@ class PersonaAgent:
     """An AI agent with personality, inner monologue, and continuous consciousness"""
     
     def __init__(self, persona_name: str, persona_traits: Dict[str, Any], 
-                 session_id: Optional[str] = None, use_s3: bool = False):
+                 session_id: Optional[str] = None, use_s3: bool = False,
+                 agent_id: str = "default"):
         self.persona_name = persona_name
         self.persona_traits = persona_traits
         self.session_id = session_id or f"persona-{persona_name.lower()}-{int(time.time())}"
         self.use_s3 = use_s3 and boto3 is not None
+        self.agent_id = agent_id
         
         # Inner monologue queue for OBS streaming
         self.thought_queue = queue.Queue()
@@ -342,6 +344,7 @@ def main():
                        help="Persona traits as JSON")
     parser.add_argument("--duration", type=int, default=300, help="Lifecycle duration in seconds")
     parser.add_argument("--session-id", help="Session ID for continuity")
+    parser.add_argument("--agent-id", default="default", help="Agent ID for multi-agent support")
     parser.add_argument("--load-state", help="Path to previous state file to load")
     parser.add_argument("--use-s3", action="store_true", help="Use S3 for state persistence")
     parser.add_argument("--mcp-url", default=os.environ.get("MCP_URL", "http://localhost:8000/mcp"))
@@ -353,7 +356,8 @@ def main():
         persona_name=args.persona,
         persona_traits=args.traits,
         session_id=args.session_id,
-        use_s3=args.use_s3
+        use_s3=args.use_s3,
+        agent_id=args.agent_id
     )
     
     # Load previous state if provided

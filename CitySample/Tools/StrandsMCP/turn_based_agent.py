@@ -140,13 +140,15 @@ class TurnBasedAgent:
                  s3_bucket: Optional[str] = None,
                  unreal_host: str = "127.0.0.1",
                  unreal_port: int = 17777,
-                 callback_handler: Optional[Any] = None):
+                 callback_handler: Optional[Any] = None,
+                 agent_id: str = "default"):
         self.session_id = session_id or f"session-{int(time.time())}"
         self.mcp_url = mcp_url
         self.unreal_host = unreal_host
         self.unreal_port = unreal_port
         self.current_turn: Optional[TurnState] = None
         self.callback_handler = callback_handler
+        self.agent_id = agent_id
         
         # S3 integration
         self.s3_manager = S3Manager(s3_bucket) if s3_bucket else None
@@ -189,13 +191,14 @@ class TurnBasedAgent:
     
     def _capture_screenshot(self, turn_id: str) -> Optional[Path]:
         """Capture screenshot from Unreal Engine"""
-        screenshot_path = self.saved_dir / f"turn_{turn_id}_screenshot.png"
+        screenshot_path = self.saved_dir / f"agent_{self.agent_id}_turn_{turn_id}_screenshot.png"
         start_time = time.time()
         
         if self._send_unreal_command({
             "cmd": "screenshot", 
             "path": str(screenshot_path), 
-            "showUI": False
+            "showUI": False,
+            "agent_id": self.agent_id
         }):
             if self._wait_for_file(screenshot_path, start_time):
                 return screenshot_path
@@ -203,12 +206,13 @@ class TurnBasedAgent:
     
     def _capture_env_state(self, turn_id: str) -> Optional[Dict]:
         """Capture environment state from Unreal Engine"""
-        state_path = self.saved_dir / f"turn_{turn_id}_state.json"
+        state_path = self.saved_dir / f"agent_{self.agent_id}_turn_{turn_id}_state.json"
         start_time = time.time()
         
         if self._send_unreal_command({
             "cmd": "state", 
-            "path": str(state_path)
+            "path": str(state_path),
+            "agent_id": self.agent_id
         }):
             if self._wait_for_file(state_path, start_time):
                 try:
@@ -391,6 +395,7 @@ def main():
     parser = argparse.ArgumentParser(description="Turn-based Strands Agent System")
     parser.add_argument("--prompt", required=True, help="Prompt for the agent")
     parser.add_argument("--session-id", help="Session ID for persistence")
+    parser.add_argument("--agent-id", default="default", help="Agent ID for multi-agent support")
     parser.add_argument("--mcp-url", default="http://localhost:8000/mcp", help="MCP server URL")
     parser.add_argument("--s3-bucket", help="S3 bucket for storing outputs")
     parser.add_argument("--persona", help="JSON string with persona traits")
@@ -410,6 +415,7 @@ def main():
     # Create agent system
     agent_system = TurnBasedAgent(
         session_id=args.session_id,
+        agent_id=args.agent_id,
         mcp_url=args.mcp_url,
         s3_bucket=args.s3_bucket
     )

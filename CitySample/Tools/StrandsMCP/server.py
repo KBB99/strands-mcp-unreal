@@ -51,67 +51,76 @@ mcp = FastMCP("Strands Input MCP Server", json_response=True, host="0.0.0.0")
 
 # Define tools mirroring Tools/StrandsInputClient/send_cmd.py
 
-@mcp.tool(description="Move the character. forward/right in [-1..1]. Optional duration seconds.")
+@mcp.tool(description="Move the character. forward/right in [-1..1]. Optional duration seconds and agent_id.")
 def move(
     forward: float = 0.0,
     right: float = 0.0,
     duration: Optional[float] = None,
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {"cmd": "move", "forward": forward, "right": right}
+    payload: Dict[str, Any] = {"cmd": "move", "forward": forward, "right": right, "agent_id": agent_id}
     if duration is not None:
         payload["duration"] = duration
     return safe_send(host, port, payload)
 
-@mcp.tool(description="Look around. yawRate/pitchRate in deg/sec. Optional duration seconds.")
+@mcp.tool(description="Look around. yawRate/pitchRate in deg/sec. Optional duration seconds and agent_id.")
 def look(
     yawRate: float = 0.0,
     pitchRate: float = 0.0,
     duration: Optional[float] = None,
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {"cmd": "look", "yawRate": yawRate, "pitchRate": pitchRate}
+    payload: Dict[str, Any] = {"cmd": "look", "yawRate": yawRate, "pitchRate": pitchRate, "agent_id": agent_id}
     if duration is not None:
         payload["duration"] = duration
     return safe_send(host, port, payload)
 
-@mcp.tool(description="Jump once.")
+@mcp.tool(description="Jump once. Optional agent_id.")
 def jump(
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    return safe_send(host, port, {"cmd": "jump"})
+    return safe_send(host, port, {"cmd": "jump", "agent_id": agent_id})
 
-@mcp.tool(description="Toggle sprint.")
+@mcp.tool(description="Toggle sprint. Optional agent_id.")
 def sprint(
     enabled: bool,
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    return safe_send(host, port, {"cmd": "sprint", "enabled": bool(enabled)})
+    return safe_send(host, port, {"cmd": "sprint", "enabled": bool(enabled), "agent_id": agent_id})
 
-@mcp.tool(description="Request Unreal to save a screenshot to disk. Optional path and showUI.")
+@mcp.tool(description="Request Unreal to save a screenshot to disk. Optional path, showUI, and agent_id.")
 def screenshot(
     path: Optional[str] = None,
     showUI: bool = False,
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {"cmd": "screenshot", "showUI": bool(showUI)}
+    payload: Dict[str, Any] = {"cmd": "screenshot", "showUI": bool(showUI), "agent_id": agent_id}
     if path:
         payload["path"] = path
     return safe_send(host, port, payload)
 
-@mcp.tool(description="Capture a compact world/agent state snapshot to JSON and return it.")
+@mcp.tool(description="Capture a compact world/agent state snapshot to JSON and return it. Optional agent_id.")
 def sense(
     path: Optional[str] = None,
+    agent_id: str = "default",
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
 ) -> Dict[str, Any]:
-    # Resolve output path
-    out_path = Path(path) if path else DEFAULT_STATE_PATH
+    # Resolve output path (include agent_id in default path)
+    if path:
+        out_path = Path(path)
+    else:
+        out_path = PROJECT_ROOT / "Saved" / "WorldState" / f"agent_{agent_id}_state.json"
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -119,7 +128,7 @@ def sense(
 
     # Trigger state export in Unreal and wait for file
     t = time.time()
-    res = safe_send(host, port, {"cmd": "state", "path": str(out_path)})
+    res = safe_send(host, port, {"cmd": "state", "path": str(out_path), "agent_id": agent_id})
     if res.get("status") != "ok":
         return {"status": "error", "error": "send_failed", "detail": res}
 

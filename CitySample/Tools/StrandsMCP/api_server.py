@@ -42,6 +42,7 @@ from turn_based_agent import TurnBasedAgent
 class TurnRequest(BaseModel):
     prompt: str
     session_id: Optional[str] = None
+    agent_id: Optional[str] = "default"
     persona_traits: Optional[Dict[str, Any]] = None
     s3_bucket: Optional[str] = None
 
@@ -54,17 +55,22 @@ class PersonaTraits(BaseModel):
 # Global state management
 class AgentManager:
     def __init__(self):
-        self.active_agents: Dict[str, TurnBasedAgent] = {}
+        # Map of session_id -> agent_id -> TurnBasedAgent
+        self.active_agents: Dict[str, Dict[str, TurnBasedAgent]] = {}
         self.websocket_connections: List[WebSocket] = []
     
-    def get_or_create_agent(self, session_id: str, s3_bucket: Optional[str] = None) -> TurnBasedAgent:
+    def get_or_create_agent(self, session_id: str, agent_id: str = "default", s3_bucket: Optional[str] = None) -> TurnBasedAgent:
         """Get existing agent or create new one"""
         if session_id not in self.active_agents:
-            self.active_agents[session_id] = TurnBasedAgent(
+            self.active_agents[session_id] = {}
+        
+        if agent_id not in self.active_agents[session_id]:
+            self.active_agents[session_id][agent_id] = TurnBasedAgent(
                 session_id=session_id,
+                agent_id=agent_id,
                 s3_bucket=s3_bucket or os.getenv("STRANDS_S3_BUCKET")
             )
-        return self.active_agents[session_id]
+        return self.active_agents[session_id][agent_id]
     
     async def broadcast_update(self, session_id: str, update_data: Dict):
         """Broadcast update to all connected WebSocket clients"""
@@ -113,7 +119,8 @@ async def root():
         "service": "Strands Turn-Based Agent API",
         "status": "running",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "active_sessions": len(agent_manager.active_agents)
+        "active_sessions": len(agent_manager.active_agents),
+        "active_agents": sum(len(agents) for agents in agent_manager.active_agents.values())
     }
 
 @app.post("/api/start_turn")
@@ -121,9 +128,10 @@ async def start_turn(request: TurnRequest):
     """Start a new turn for the agent"""
     try:
         session_id = request.session_id or f"session-{int(datetime.now().timestamp())}"
+        agent_id = request.agent_id or "default"
         
         # Get or create agent
-        agent = agent_manager.get_or_create_agent(session_id, request.s3_bucket)
+        agent = agent_manager.get_or_create_agent(session_id, agent_id, request.s3_bucket)
         
         # Start the turn
         turn_id = agent.start_turn(request.prompt, request.persona_traits)
@@ -132,6 +140,7 @@ async def start_turn(request: TurnRequest):
             "success": True,
             "turn_id": turn_id,
             "session_id": session_id,
+            "agent_id": agent_id,
             "status": "started",
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
@@ -145,15 +154,18 @@ async def start_turn(request: TurnRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/turn_status/{turn_id}")
-async def get_turn_status(turn_id: str, session_id: Optional[str] = None):
+async def get_turn_status(turn_id: str, session_id: Optional[str] = None, agent_id: Optional[str] = None):
     """Get the status of a specific turn"""
     try:
         # Find the agent with this turn
         target_agent = None
-        for agent in agent_manager.active_agents.values():
-            status = agent.get_turn_status(turn_id)
-            if status:
-                target_agent = agent
+        for session_agents in agent_manager.active_agents.values():
+            for agent in session_agents.values():
+                status = agent.get_turn_status(turn_id)
+                if status:
+                    target_agent = agent
+                    break
+            if target_agent:
                 break
         
         if not target_agent:
@@ -168,17 +180,21 @@ async def get_turn_status(turn_id: str, session_id: Optional[str] = None):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/session/{session_id}/status")
-async def get_session_status(session_id: str):
+async def get_session_status(session_id: str, agent_id: str = "default"):
     """Get the current status of a session"""
     try:
         if session_id not in agent_manager.active_agents:
-            return {"session_id": session_id, "status": "not_found"}
+            return {"session_id": session_id, "agent_id": agent_id, "status": "not_found"}
         
-        agent = agent_manager.active_agents[session_id]
+        if agent_id not in agent_manager.active_agents[session_id]:
+            return {"session_id": session_id, "agent_id": agent_id, "status": "agent_not_found"}
+        
+        agent = agent_manager.active_agents[session_id][agent_id]
         current_turn = agent.get_current_turn_status()
         
         return {
             "session_id": session_id,
+            "agent_id": agent_id,
             "status": "active",
             "current_turn": current_turn,
             "total_turns": len(agent.turns_history)
@@ -216,6 +232,7 @@ async def interact_with_agent(request: Dict[str, Any]):
         # Extract relevant data from frontend request
         action = request.get("action", "run_turn")
         character_id = request.get("characterId", "default")
+        agent_id = request.get("agentId", character_id)  # Use characterId as agentId if not provided
         session_id = f"frontend-{character_id}"
         
         # Handle different action types
@@ -240,7 +257,7 @@ async def interact_with_agent(request: Dict[str, Any]):
             }
         
         # Start turn
-        agent = agent_manager.get_or_create_agent(session_id)
+        agent = agent_manager.get_or_create_agent(session_id, agent_id)
         turn_id = agent.start_turn(prompt, persona_traits)
         
         response = {

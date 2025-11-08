@@ -73,7 +73,7 @@ if ($portsInUse.Count -eq 0) {
     Write-Host "✓ All ports are now free" -ForegroundColor Green
 } else {
     Write-Host "⚠ Some ports are still in use: $($portsInUse -join ', ')" -ForegroundColor Yellow
-    Write-Host "You may need to restart the EC2 instance if processes won't stop" -ForegroundColor Yellow
+    Write-Host "You may need to restart the EC2 instance if processes will not stop" -ForegroundColor Yellow
 }
 
 Write-Host ""

@@ -63,7 +63,13 @@
       "Bash(git commit:*)",
       "Bash(git push:*)",
       "Bash(aws dynamodb create-table:*)",
-      "Bash(aws elbv2 deregister-targets:*)"
+      "Bash(aws elbv2 deregister-targets:*)",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\agent_test.py\" --prompt \"Look around slowly, then jump twice\")",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\turn_based_agent.py\" --prompt \"Jump three times, then turn around 180 degrees\" --agent-id \"agent_0\")",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\simple_multi_test.py\" single)",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\simple_multi_test_fixed.py\" multi)",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\simple_multi_test_fixed.py\" coordinated)",
+      "Bash(\"MyProject\\Intermediate\\PipInstall\\Scripts\\python.exe\" \"CitySample\\Tools\\StrandsMCP\\simple_multi_test_fixed.py\" state)"
     ],
     "deny": []
   }
